@@ -2,7 +2,7 @@
 #
 # Everything the app works out is saved per waterbody under the app folder:
 #
-#   results/dea/<Unique_ID>/          (results/local_tci/... for the offline source)
+#   results 2026 models/dea/<Unique_ID>/   (.../local_tci/... for the offline source)
 #     pixels.parquet      one row per 30 m pixel: pixel_id, x_albers, y_albers (pixel
 #                         centre, EPSG:3577), lng, lat, coverage_fraction, background values
 #     obs/part-*.parquet  one row per pixel per processed scene: scene_key, pixel_id,
@@ -20,14 +20,14 @@
 #
 # Usage:
 #   source("scripts/read_results.R")
-#   d <- load_waterbody("C:/Users/Meshackleton/Documents/rs-utils-main/waterbodies app/results", "40318")
+#   d <- load_waterbody("C:/Users/Meshackleton/Documents/rs-utils-main/waterbodies app/results 2026 models", "40318")
 #   list_scenes(d)                                   # scenes with their clear share
 #   plot_scene(d, "2019-02-14")                      # one scene (by date, or a scene_key)
 #   plot_scenes(d, max_no_data = 0.1, n = 12)        # small multiples of the clearest scenes
 #   r <- cover_rasters(d, max_no_data = 0.1)         # SpatRaster, one layer per scene
 #   terra::plot(r[[1:4]])
 #   terra::writeRaster(r, "40318_cover.tif", overwrite = TRUE)   # cover codes 1..n, with their names
-#   ow <- cover_rasters(d, value = "openwater_50")   # open-water probability per scene instead
+#   ow <- cover_rasters(d, value = "openwater_40")   # open-water probability per scene instead
 
 library(ggplot2)
 # dplyr functions are called as dplyr::f() so other packages (raster, terra, MASS...)
@@ -132,8 +132,8 @@ plot_scenes <- function(d, max_no_data = 0.1, n = 12, dates = NULL, outline = TR
 
 # Cover type as a categorical raster stack (EPSG:3577, 30 m), one layer per scene,
 # named by acquisition time - for GIS or further analysis in terra.
-# value = "cover_description" (categorical) or any numeric column, e.g. "openwater_50"
-# (probability) or "openwater_50_binary".
+# value = "cover_description" (categorical) or any numeric column, e.g. "openwater_40"
+# (probability) or "openwater_40_binary".
 cover_rasters <- function(d, max_no_data = 1, value = "cover_description") {
   sc <- list_scenes(d) |> dplyr::filter(proportion_no_data <= max_no_data)
   s <- dplyr::filter(d, scene_key %in% sc$scene_key)

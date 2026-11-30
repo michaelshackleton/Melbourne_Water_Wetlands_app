@@ -1,14 +1,20 @@
 # Exports the seven binomial cover models' trees so the Python app can use
 # them without R. Only needed if the models are retrained - the app already
 # ships with models/wetland_cover_models.npz built from
-# "Final binomial model no coordinates unbalanced models 05 Dec 2025.rda".
+# "final models nested CV 2026.rds" (2026 model update, script 3: unbalanced
+# models selected by nested site-grouped cross-validation, refit on all sites).
 #
 # 1. Edit MODEL_PATH / OUT_DIR below and run this script in R
 #    (needs the randomForest package).
 # 2. Then, from the app folder with its Python environment active:
 #      python scripts/build_model_npz.py "<OUT_DIR>"
 #    which writes models/wetland_cover_models.npz.
-# 3. If the thresholds changed too, update config/thresholds.csv.
+# 3. Copy the thresholds into config/thresholds.csv ("CV maxSensSpec thresholds
+#    for final models nested CV 2026.csv" from the same run). The app takes its
+#    model names from that file, so no code changes are needed when the
+#    selected extents change.
+# 4. If the cover description rules changed, rebuild config/cover_combinations.csv
+#    (columns cmix, cover_description; see README "Updating the models").
 #
 # getTree() is randomForest's own documented way of reading a tree back out,
 # so the Python side never has to guess at randomForest's internal storage.
@@ -17,13 +23,13 @@
 
 library(randomForest)
 
-MODEL_PATH <- "D:/Wetland inundation modelling/Final binomial model no coordinates unbalanced models 05 Dec 2025.rda"
+MODEL_PATH <- "D:/Wetland inundation modelling/model update 2026/Hind cast case studies/final models nested CV 2026.rds"
 OUT_DIR    <- "exported_trees"
-MODELS     <- c("bare_40", "dryVeg_20", "dryVegBare_50", "greenVeg_40", "openwater_50", "veg_30", "water_60")
+MODELS     <- c("bare_50", "dryVeg_20", "dryVegBare_40", "greenVeg_50", "openwater_40", "veg_40", "water_50")
 PREDICTORS <- c("wetness", "brightness", "greenness", "mean_TCW", "mean_TCB", "mean_TCG",
                 "Q10W", "Q90W", "Q10B", "Q90B", "Q10G", "Q90G")
 
-m <- readRDS(MODEL_PATH)      # saved with saveRDS() despite the .rda extension
+m <- readRDS(MODEL_PATH)      # named list of caret train objects
 dir.create(OUT_DIR, showWarnings = FALSE)
 
 for (k in MODELS) {

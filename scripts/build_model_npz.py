@@ -6,8 +6,7 @@ Usage (from the app folder, with the app's environment active):
     python scripts/build_model_npz.py <folder with the exported CSVs> [output .npz]
 
 Only needed if the R models are retrained - the app ships with the .npz
-already built from "Final binomial model no coordinates unbalanced models
-05 Dec 2025.rda".
+already built from "final models nested CV 2026.rds".
 """
 from __future__ import annotations
 

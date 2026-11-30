@@ -1,4 +1,14 @@
-"""Loading and searching the waterbodies layer (MWregion_Waterbodies_v1.3)."""
+"""Loading and searching the waterbodies layer (MWregion_Waterbodies_v1.3).
+
+Merged waterbodies: several polygons (e.g. a wetland and the dam inside it)
+can be treated as one waterbody. Its ID is the members' IDs joined with "+"
+(sorted, e.g. "70730+70731") and its polygon is the union of the members, so
+overlapping or nested polygons are not counted twice. A merged waterbody is
+added to the layer the first time its ID is asked for (get() / ensure()), so
+the rest of the app - processing, saved results, batch lists, explore - works
+with it exactly as with any other waterbody. Merged entries are not shown on
+the selection map and are not returned by clicking it.
+"""
 from __future__ import annotations
 
 import geopandas as gpd
@@ -6,6 +16,18 @@ import numpy as np
 import pandas as pd
 import shapely
 from shapely.geometry import Point
+
+MERGE_SEP = "+"
+
+
+def merged_id(ids) -> str:
+    """ID for a merged waterbody: member IDs, de-duplicated and sorted, joined with '+'."""
+    parts = sorted({p.strip() for i in ids for p in str(i).split(MERGE_SEP) if p.strip()}, key=lambda x: (len(x), x))
+    return MERGE_SEP.join(parts)
+
+
+def merge_members(wb_id: str) -> list[str]:
+    return [p for p in str(wb_id).split(MERGE_SEP) if p]
 
 
 def read_layer(path: str) -> gpd.GeoDataFrame:
@@ -41,7 +63,52 @@ class WaterbodyLayer:
             v = self.gdf_wgs[f].fillna("").astype(str)
             lab = lab + np.where(v != "", " | " + v, "")
         self.gdf_wgs["_label"] = lab
+        self.gdf_wgs["merged_from"] = None
         self._search = self.gdf_wgs["_label"].str.lower()
+        self._n_base = len(self.gdf_wgs)   # rows covered by the spatial index (merged rows are added after)
+        self._known = set(self.gdf_wgs[id_field])
+
+    def ensure(self, wb_id) -> bool:
+        """True if wb_id is in the layer, adding it first if it is a merged ID
+        whose members are all in the layer."""
+        wb_id = str(wb_id)
+        if wb_id in self._known:
+            return True
+        parts = merge_members(wb_id)
+        if len(parts) < 2 or not all(p in self._known for p in parts):
+            return False
+        mid = merged_id(parts)
+        if mid != wb_id:   # not in the standard form (sorted, no repeats) - use merged_id() first
+            return False
+        self._add_merged(parts, mid)
+        return True
+
+    def _add_merged(self, parts: list[str], mid: str):
+        f = self.id_field
+        rows_w = self.gdf_wgs[self.gdf_wgs[f].isin(parts)]
+        albers = self.gdf_albers.loc[rows_w.index].geometry
+        union = shapely.union_all([shapely.make_valid(g) for g in albers])
+        rec = {c: None for c in self.gdf_wgs.columns if c != "geometry"}
+        rec[f] = mid
+        for c in self.label_fields:
+            vals = [str(v) for v in rows_w[c] if isinstance(v, str) and v.strip()]
+            rec[c] = " + ".join(dict.fromkeys(vals)) if vals else None
+        rec["area_m2"] = round(union.area, 1)
+        names = rec.get("WB_Name") or ""
+        rec["_label"] = f"{mid} | Merged{': ' + names if names else ''}"
+        rec["merged_from"] = ", ".join(parts)
+        i = int(max(self.gdf_wgs.index.max(), self.gdf_albers.index.max())) + 1
+        new_a = gpd.GeoDataFrame({f: [mid]}, geometry=[union], crs=self.gdf_albers.crs, index=[i])
+        new_w = gpd.GeoDataFrame({k: [v] for k, v in rec.items()}, geometry=new_a.to_crs(self.gdf_wgs.crs).geometry.values,
+                                 crs=self.gdf_wgs.crs, index=[i])
+        self.gdf_albers = pd.concat([self.gdf_albers, new_a])
+        self.gdf_wgs = pd.concat([self.gdf_wgs, new_w])
+        self._search = self.gdf_wgs["_label"].str.lower()
+        self._known.add(mid)
+
+    def merged(self) -> gpd.GeoDataFrame:
+        """The merged waterbodies added so far (WGS84)."""
+        return self.gdf_wgs.iloc[self._n_base:]
 
     def __len__(self):
         return len(self.gdf_wgs)
@@ -60,6 +127,8 @@ class WaterbodyLayer:
         return out.head(limit)
 
     def get(self, wb_id: str):
+        if not self.ensure(wb_id):
+            return None
         sel = self.gdf_wgs[self.gdf_wgs[self.id_field] == str(wb_id)]
         if sel.empty:
             return None

@@ -21,7 +21,7 @@
     "Q90B"
   ],
   "local_tci_folder": "D:/DEA landsat rasters - TCW, TCB, TCG",
-  "results_dir": "results",
+  "results_dir": "results 2026 models",
   "stac_urls": [
     "https://explorer.sandbox.dea.ga.gov.au/stac",
     "https://explorer.dea.ga.gov.au/stac"

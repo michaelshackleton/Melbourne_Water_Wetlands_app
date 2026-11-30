@@ -18,7 +18,7 @@ import io
 import json
 import os
 import time
-from datetime import date
+from datetime import date, datetime
 
 import altair as alt
 import folium
@@ -32,11 +32,11 @@ from streamlit_folium import st_folium
 from modules import batch as batchmod
 from modules import charts, explore
 from modules import pipeline
-from modules.classify import COVER_COLOURS, COVER_ORDER, MIX_ORDER, MODEL_DISPLAY, NO_DATA, NO_PREDICTION, CoverLookup, load_thresholds
+from modules.classify import COVER_COLOURS, COVER_ORDER, MIX_ORDER, MODEL_DISPLAY, OPEN_WATER_MODEL, NO_DATA, NO_PREDICTION, CoverLookup, load_thresholds
 from modules.footprint import build_footprint, pixel_polygons_wgs84
 from modules.rf_engine import engine_name, load_forests
 from modules.sources import DEASource, LocalTCISource
-from modules.waterbodies import WaterbodyLayer
+from modules.waterbodies import merge_members, merged_id, WaterbodyLayer
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_SETTINGS = os.path.join(APP_DIR, "config", "settings.json")
@@ -262,6 +262,11 @@ def render_batch():
     if not ids:
         st.info("Add a list of IDs to start.")
         return
+    # IDs joined with '+' are merged waterbodies (see the single-waterbody tab); put them in standard form
+    ids = list(dict.fromkeys(merged_id([i]) if "+" in i else i for i in ids))
+    for i in ids:
+        if "+" in i:
+            layer.ensure(i)
     known = set(layer.ids())
     found = [i for i in ids if i in known]
     missing = [i for i in ids if i not in known]
@@ -483,9 +488,11 @@ def _nearest_available(lng: float, lat: float, ids_avail: list, max_m: float = 3
     p = Point(lng, lat)
     g = layer.gdf_wgs
     cand_idx = list(layer._sindex.query(p.buffer(max_m / 90_000)))
-    if not cand_idx:
+    mg = layer.merged()
+    mg = mg[mg.geometry.intersects(p.buffer(max_m / 90_000))]   # merged waterbodies aren't in the spatial index
+    if not cand_idx and mg.empty:
         return None
-    cand = g.iloc[cand_idx]
+    cand = pd.concat([g.iloc[cand_idx], mg])
     cand = cand[cand[layer.id_field].isin(set(ids_avail))]
     if cand.empty:
         return None
@@ -530,6 +537,9 @@ def render_explore():
         ids_avail = sorted(table["Unique_ID"].astype(str).unique(), key=lambda x: (len(x), x))
     else:
         ids_avail = sorted(sources, key=lambda x: (len(x), x))
+    for i in ids_avail:   # merged waterbodies (IDs joined with '+') are added to the layer on first use
+        if "+" in i:
+            layer.ensure(i)
 
     names = (layer.gdf_wgs.set_index(layer.id_field)["WB_Name"].dropna().to_dict()
              if "WB_Name" in layer.gdf_wgs.columns else {})
@@ -684,6 +694,19 @@ with tab_single:
     map_col, info_col = st.columns([3, 2])
 
     with info_col:
+        merge_mode = st.toggle(
+            "Merge several waterbodies into one", key="merge_mode",
+            help="Pick two or more waterbodies (e.g. a wetland and the dam inside it) and process them as a single "
+                 "waterbody: their polygons are joined into one (overlaps counted once), and results are saved under "
+                 "an ID made of the members' IDs joined with '+', e.g. 70730+70731. The same ID can be used in "
+                 "batch lists and in Explore.")
+        if merge_mode and st.session_state.get("merge_seeded") is not True:
+            # start the selection from the waterbody already chosen
+            cur = st.session_state.selected_id
+            st.session_state.merge_list = merge_members(cur) if cur else []
+            st.session_state.merge_seeded = True
+        if not merge_mode:
+            st.session_state.merge_seeded = False
         q = st.text_input("Search by Unique_ID, name or WB_ID", placeholder="e.g. 70730 or Edithvale")
         if q:
             hits = layer.search(q)
@@ -693,11 +716,34 @@ with tab_single:
                 options = hits[layer.id_field].tolist()
                 labels = dict(zip(hits[layer.id_field], hits["_label"]))
                 pick = st.selectbox(f"{len(hits)} match(es)", options, format_func=lambda i: labels.get(i, i))
-                if st.button("Select this waterbody", type="primary"):
+                if merge_mode:
+                    if st.button("Add to the waterbodies to merge", type="primary"):
+                        st.session_state.merge_list = merge_members(merged_id(st.session_state.merge_list + [pick]))
+                        st.session_state.merge_version = st.session_state.get("merge_version", 0) + 1
+                        st.session_state.map_version += 1
+                        st.rerun()
+                elif st.button("Select this waterbody", type="primary"):
                     st.session_state.selected_id = pick
                     st.session_state.map_version += 1
                     st.rerun()
-        st.caption("…or zoom in on the map and click a waterbody.")
+        if merge_mode:
+            st.caption("…or zoom in on the map and click waterbodies to add them (click again to remove).")
+            ml = st.session_state.get("merge_list", [])
+            if ml:
+                kept = st.multiselect("Waterbodies to merge", ml, default=ml,
+                                      format_func=lambda i: layer.gdf_wgs.loc[layer.gdf_wgs[layer.id_field] == i,
+                                                                              "_label"].iloc[0],
+                                      key=f"merge_ms_{st.session_state.get('merge_version', 0)}")
+                if kept != ml:
+                    st.session_state.merge_list = kept
+                    st.session_state.merge_version = st.session_state.get("merge_version", 0) + 1
+                    st.rerun()
+            ml = st.session_state.get("merge_list", [])
+            st.session_state.selected_id = merged_id(ml) if ml else None
+            if len(ml) == 1:
+                st.info("Add at least one more waterbody to merge.")
+        else:
+            st.caption("…or zoom in on the map and click a waterbody.")
 
     sel = layer.get(st.session_state.selected_id) if st.session_state.selected_id else None
 
@@ -729,6 +775,13 @@ with tab_single:
         if sel is not None:
             folium.GeoJson(sel["wgs"].__geo_interface__,
                            style_function=lambda f: {"color": "#FFD700", "weight": 3, "fillOpacity": 0.15}).add_to(fg)
+            members = merge_members(str(sel["row"][layer.id_field]))
+            if len(members) > 1:   # members' own outlines inside the merged outline
+                mg = layer.gdf_wgs[layer.gdf_wgs[layer.id_field].isin(members)]
+                folium.GeoJson(mg[[layer.id_field, "_label", "geometry"]].to_json(),
+                               style_function=lambda f: {"color": "#FFD700", "weight": 1.5, "dashArray": "5 4",
+                                                         "fillOpacity": 0},
+                               tooltip=folium.GeoJsonTooltip(fields=["_label"], aliases=[""])).add_to(fg)
         out = st_folium(m, key=f"pickmap_{st.session_state.map_version}", height=520, use_container_width=True,
                         feature_group_to_add=fg, returned_objects=["last_clicked", "last_object_clicked", "bounds", "zoom"])
         if out:
@@ -740,7 +793,13 @@ with tab_single:
             if click and click != st.session_state.last_click:
                 st.session_state.last_click = click
                 found = layer.at_point(click["lng"], click["lat"])
-                if found and found != st.session_state.selected_id:
+                if found and merge_mode:
+                    ml = list(st.session_state.get("merge_list", []))
+                    ml = [i for i in ml if i != found] if found in ml else ml + [found]
+                    st.session_state.merge_list = merge_members(merged_id(ml)) if ml else []
+                    st.session_state.merge_version = st.session_state.get("merge_version", 0) + 1
+                    st.rerun()
+                elif found and found != st.session_state.selected_id:
                     st.session_state.selected_id = found
                     st.rerun()
         if not bounds or (out and (out.get("zoom") or 0) < 13):
@@ -752,12 +811,20 @@ with tab_single:
 
     row = sel["row"]
     wb_id = str(row[layer.id_field])
+    bx = sel["albers"].bounds
+    if max(bx[2] - bx[0], bx[3] - bx[1]) > 20_000:
+        with info_col:
+            st.error("These waterbodies are spread over more than 20 km - too far apart to process as one. "
+                     "Remove some, or process them separately.")
+        st.stop()
     fp = build_footprint(wb_id, sel["albers"], pad_m=pad_m)
     out_dir = pipeline.results_dir(results_base, source.name, wb_id)
 
     with info_col:
         st.subheader(f"Waterbody {wb_id}")
         details = {f: row[f] for f in layer.label_fields if isinstance(row.get(f), str) and row.get(f)}
+        if isinstance(row.get("merged_from"), str):
+            details = {"Merged from": row["merged_from"], **details}
         for f in ["WB_Class", "ConsStatus", "Assmt2020"]:
             if f in row.index and isinstance(row[f], str) and row[f]:
                 details[f] = row[f]
@@ -780,7 +847,9 @@ with tab_single:
                 st.success(f"Saved results: {len(done):,} scenes processed ({done['date'].min()} to {done['date'].max()}). "
                            "Running again only fetches scenes not yet processed.")
         run = st.button("Run / update predictions", type="primary", **FULL)
-        st.caption(f"Source: {source.name}. Results are saved to {out_dir}")
+        st.caption(f"Source: {source.name}. Results are saved to {out_dir}. While a run is going, don't click "
+                   "anything else on the page - that restarts the page and stops the run (scenes already "
+                   "finished are kept; press Run again to carry on).")
 
     if run:
         if end_date < start_date:
@@ -797,7 +866,7 @@ with tab_single:
                     max_workers=max_workers, progress=lambda f, msg: bar.progress(f, text=msg),
                     model_file=os.path.basename(MODEL_NPZ))
                 t = res.get("timing", {})
-                msg = (f"Found {res['scenes_found']:,} scenes; {res.get('already_done', 0):,} were already processed; "
+                msg = (f"Run finished at {datetime.now().strftime('%H:%M')}: found {res['scenes_found']:,} scenes; {res.get('already_done', 0):,} were already processed; "
                        f"processed {res['processed']:,} new scenes in {res['seconds'] / 60:.1f} min "
                        f"(search {t.get('search_s', 0) / 60:.1f}, cloud check {t.get('cloud_check_s', 0) / 60:.1f}, "
                        f"download {t.get('download_s', 0) / 60:.1f}, models {t.get('model_s', 0) / 60:.1f} min).")
@@ -856,7 +925,7 @@ with tab_single:
         st.altair_chart(charts.cover_time_chart(pt, value, agg), **FULL)
 
         st.markdown("**Single model over time** - area where one model says the cover is present")
-        mpick = st.selectbox("Model", MIX_ORDER, index=MIX_ORDER.index("openwater_50"), format_func=lambda k: MODEL_DISPLAY[k])
+        mpick = st.selectbox("Model", MIX_ORDER, index=MIX_ORDER.index(OPEN_WATER_MODEL), format_func=lambda k: MODEL_DISPLAY[k])
         v = obs[obs["cover_description"] != NO_DATA]
         per = (v.assign(a=v[f"{mpick}_binary"] * v["coverage_fraction"] * 0.09, c=v["coverage_fraction"] * 0.09)
                .assign(acquired=lambda x: pd.to_datetime(x["date"]) + pd.to_timedelta(x["time"].astype(str)))

@@ -96,6 +96,26 @@ The app opens in your web browser but runs entirely on your own computer.
    * **Average cover across the footprint** – pixel maps on satellite imagery;
    * **Tables & downloads** – CSV/Parquet downloads of everything above.
 
+#### Merging waterbodies
+
+Some sites are mapped as several polygons – for example a wetland and the dam
+inside it. To treat them as one waterbody, switch on **Merge several
+waterbodies into one**, then click each polygon on the map (click again to
+remove it) or search and press **Add to the waterbodies to merge**. The
+members are shown as dashed outlines inside the merged outline.
+
+* The polygons are joined into one (a union), so where they overlap the area
+  is counted once, and each 30 m pixel appears once with its coverage of the
+  combined polygon. Results are therefore the same as if the site had been
+  mapped as a single polygon – no joining is needed afterwards.
+* The merged waterbody's ID is the members' `Unique_ID`s, sorted and joined
+  with `+` (e.g. `51192+70601`). Its results are saved under that ID like any
+  other waterbody, and its names, IDs and types are the members' joined with
+  ` + `.
+* The same IDs work in a batch list (in any order – `70601+51192` is read as
+  `51192+70601`) and in **Explore saved results**.
+* Members more than 20 km apart can't be merged.
+
 ### Tab 2 – Batch processing
 
 Processes a list of waterbodies and writes tables to a folder instead of
@@ -269,14 +289,22 @@ while processing, and back it up afterwards. It is excluded from git.
 6. **Cover models.** Seven binomial random forests (1,000 trees each, trained
    in R with `caret`/`randomForest` on the 12 predictors above) give the
    probability that a cover type is present at the level in the model's name:
-   `openwater_50`, `water_60` (wet), `veg_30`, `greenVeg_40`, `dryVeg_20`,
-   `dryVegBare_50` and `bare_40`. Each probability is converted to
-   presence/absence with the threshold that maximises sensitivity +
-   specificity (`config/thresholds.csv`).
+   `openwater_40`, `water_50` (wet), `veg_40`, `greenVeg_50`, `dryVeg_20`,
+   `dryVegBare_40` and `bare_50`. These are the 2026 models
+   ("final models nested CV 2026.rds": unbalanced models selected by nested
+   site-grouped cross-validation, then refit on all 1,186 records). Each
+   probability is converted to presence/absence with the cross-validated
+   threshold that maximises sensitivity + specificity
+   (`config/thresholds.csv`). The app takes the model names from that file.
 7. **Cover description.** The combination of models saying "present" is
    mapped to a cover description using `config/cover_combinations.csv`
-   (e.g. *wet + water + greenVeg → Green vegetation and water*). No model
-   present → *No prediction*; no data → *no_data*.
+   (built from "Cover description rules 2026.csv"; e.g. *wet + water +
+   greenVeg + veg → Green vegetation and water*). When dryVegBare is the only
+   one of bare / dryVegBare / dryVeg present, the description says
+   *Bare or dry vegetation*. The file's `flag` column marks combinations that
+   are logically inconsistent given the models' extents (for example bare
+   present at 50% but dryVegBare absent at 40%); these still get a
+   description. No model present → *No prediction*; no data → *no_data*.
 
 The Python implementation of the random forests reproduces R's
 `predict(model, newdata, type = "prob")` exactly (identical probabilities on
@@ -307,9 +335,18 @@ the training data and on independent test rows).
   nine-band background raster.)
 * **Models** – if the models are retrained, export them with
   `scripts/export_trees.R` and convert with `scripts/build_model_npz.py`
-  (instructions in each script), and update `config/thresholds.csv`. Results
-  already saved keep the old predictions, so clear or rename the results
-  folder afterwards.
+  (instructions in each script), and replace `config/thresholds.csv` with the
+  new thresholds (model names must be `<cover type>_<extent>`; the app reads
+  them from this file). If the description rules change, rebuild
+  `config/cover_combinations.csv` (columns `cmix` = the present labels joined
+  with ", ", and `cover_description`; keep the `no_data` row). Results
+  already saved keep the old predictions and scenes already processed are
+  not re-run, so point the app at a new results folder afterwards.
+* **Model history** – Nov 2026: replaced the Dec 2025 models
+  (`bare_40`, `dryVeg_20`, `dryVegBare_50`, `greenVeg_40`, `openwater_50`,
+  `veg_30`, `water_60`) with the 2026 nested-CV models and the 2026 cover
+  description rules. The results folder setting changed from `results` to
+  `results 2026 models`, so results from the old models are kept apart.
 
 ---
 
